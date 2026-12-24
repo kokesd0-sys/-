@@ -1,7 +1,11 @@
 package com.example.ui.screens
 
 import android.content.Intent
+import android.graphics.ColorMatrix
+import android.graphics.ColorMatrixColorFilter
+import android.graphics.RenderEffect
 import android.net.Uri
+import android.os.Build
 import android.view.LayoutInflater
 import androidx.activity.compose.BackHandler
 import androidx.annotation.OptIn
@@ -68,6 +72,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asComposeRenderEffect
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
@@ -77,16 +82,12 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
-import androidx.media3.common.Effect
 import androidx.media3.common.MediaItem
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
-import androidx.media3.effect.Contrast
-import androidx.media3.effect.HslAdjustment
-import androidx.media3.effect.RgbAdjustment
 import androidx.media3.exoplayer.ExoPlayer
-import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
+import com.example.R
 import com.example.data.model.AspectRatioPreset
 import com.example.data.model.CaptionStylePreset
 import com.example.data.model.ColorGradeConfig
@@ -198,35 +199,6 @@ fun EditorScreen(
         exoPlayer.volume = if (plan.muteOriginalAudio) 0f else 1f
     }
 
-    // Real-time OpenGL color grading matching export shader
-    LaunchedEffect(plan.colorGrade) {
-        runCatching {
-            val grade = plan.colorGrade
-            val effects = mutableListOf<Effect>()
-            if (abs(grade.contrast) > 0.01f) {
-                effects.add(Contrast(grade.contrast.coerceIn(-0.9f, 0.9f)))
-            }
-            if (abs(grade.saturation) > 0.01f || abs(grade.brightness) > 0.01f) {
-                effects.add(
-                    HslAdjustment.Builder()
-                        .adjustSaturation((grade.saturation * 100f).coerceIn(-100f, 100f))
-                        .adjustLightness((grade.brightness * 100f).coerceIn(-50f, 50f))
-                        .build()
-                )
-            }
-            if (abs(grade.redScale - 1f) > 0.01f || abs(grade.greenScale - 1f) > 0.01f || abs(grade.blueScale - 1f) > 0.01f) {
-                effects.add(
-                    RgbAdjustment.Builder()
-                        .setRedScale(grade.redScale.coerceIn(0.6f, 1.4f))
-                        .setGreenScale(grade.greenScale.coerceIn(0.6f, 1.4f))
-                        .setBlueScale(grade.blueScale.coerceIn(0.6f, 1.4f))
-                        .build()
-                )
-            }
-            exoPlayer.setVideoEffects(effects)
-        }
-    }
-
     // Sync playback speed & listener
     DisposableEffect(exoPlayer) {
         val listener = object : Player.Listener {
@@ -258,17 +230,23 @@ fun EditorScreen(
     // Poll playhead position & fade transition flash
     LaunchedEffect(exoPlayer, plan.segments) {
         while (true) {
-            val idx = exoPlayer.currentMediaItemIndex.coerceIn(0, (plan.segments.size - 1).coerceAtLeast(0))
-            playingSegmentIndex = idx
-            val elapsedBefore = plan.segments.take(idx).sumOf { it.effectiveDurationMs }
-            val currentPosRaw = exoPlayer.currentPosition.coerceAtLeast(0L)
-            val speed = plan.segments.getOrNull(idx)?.speed?.coerceIn(0.5f, 2.0f) ?: 1f
-            totalPositionMs = (elapsedBefore + (currentPosRaw / speed).toLong())
-                .coerceAtMost(plan.totalEffectiveDurationMs)
-            if (flashAlpha > 0f) {
-                flashAlpha = (flashAlpha - 0.14f).coerceAtLeast(0f)
+            if (exoPlayer.isPlaying || flashAlpha > 0f) {
+                val idx = exoPlayer.currentMediaItemIndex.coerceIn(0, (plan.segments.size - 1).coerceAtLeast(0))
+                if (playingSegmentIndex != idx) {
+                    playingSegmentIndex = idx
+                }
+                val elapsedBefore = plan.segments.take(idx).sumOf { it.effectiveDurationMs }
+                val currentPosRaw = exoPlayer.currentPosition.coerceAtLeast(0L)
+                val speed = plan.segments.getOrNull(idx)?.speed?.coerceIn(0.5f, 2.0f) ?: 1f
+                totalPositionMs = (elapsedBefore + (currentPosRaw / speed).toLong())
+                    .coerceAtMost(plan.totalEffectiveDurationMs)
+                if (flashAlpha > 0f) {
+                    flashAlpha = (flashAlpha - 0.16f).coerceAtLeast(0f)
+                }
+                delay(100L)
+            } else {
+                delay(250L)
             }
-            delay(75L)
         }
     }
 
@@ -530,11 +508,39 @@ private fun VideoPreviewStage(
                 .testTag("video_preview_surface"),
             contentAlignment = Alignment.Center
         ) {
+            val grade = plan.colorGrade
+            val composeColorEffect = remember(grade) {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                    val hasGrade = abs(grade.contrast) > 0.01f ||
+                        abs(grade.saturation) > 0.01f ||
+                        abs(grade.brightness) > 0.01f ||
+                        abs(grade.redScale - 1f) > 0.01f ||
+                        abs(grade.greenScale - 1f) > 0.01f ||
+                        abs(grade.blueScale - 1f) > 0.01f
+                    if (hasGrade) {
+                        val satMatrix = ColorMatrix().apply {
+                            setSaturation((1f + grade.saturation).coerceIn(0f, 2f))
+                        }
+                        val c = (1f + grade.contrast).coerceIn(0.5f, 1.8f)
+                        val translate = (-0.5f * c + 0.5f + grade.brightness) * 255f
+                        val toneMatrix = ColorMatrix(
+                            floatArrayOf(
+                                c * grade.redScale, 0f, 0f, 0f, translate,
+                                0f, c * grade.greenScale, 0f, 0f, translate,
+                                0f, 0f, c * grade.blueScale, 0f, translate,
+                                0f, 0f, 0f, 1f, 0f
+                            )
+                        )
+                        satMatrix.postConcat(toneMatrix)
+                        RenderEffect.createColorFilterEffect(ColorMatrixColorFilter(satMatrix))
+                            .asComposeRenderEffect()
+                    } else null
+                } else null
+            }
+
             AndroidView(
                 factory = { ctx ->
-                    PlayerView(ctx).apply {
-                        useController = false
-                        resizeMode = AspectRatioFrameLayout.RESIZE_MODE_ZOOM
+                    (LayoutInflater.from(ctx).inflate(R.layout.view_player_texture, null, false) as PlayerView).apply {
                         player = exoPlayer
                     }
                 },
@@ -548,8 +554,22 @@ private fun VideoPreviewStage(
                     .graphicsLayer {
                         scaleX = animatedScale
                         scaleY = animatedScale
+                        renderEffect = composeColorEffect
                     }
             )
+
+            // Subtle grade tint fallback for API 24-30 where RenderEffect is unavailable
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) {
+                val warmShift = (grade.redScale - grade.blueScale).coerceIn(-0.4f, 0.4f)
+                if (abs(warmShift) > 0.04f) {
+                    val tintColor = if (warmShift > 0f) WarmAmber else ElectricCyan
+                    Box(
+                        modifier = Modifier
+                            .matchParentSize()
+                            .background(tintColor.copy(alpha = (abs(warmShift) * 0.25f).coerceAtMost(0.14f)))
+                    )
+                }
+            }
 
             // Transition light flash
             if (flashAlpha > 0f) {

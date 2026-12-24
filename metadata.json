@@ -1,0 +1,6 @@
+{
+  "name": "فريم AI",
+  "description": "تطبيق مونتاج فيديو بالذكاء الاصطناعي يحلل الفيديو بالكامل وينتج مونتاجًا عصريًا بتقطيعات وانتقالات وتأثيرات لونية وعناوين تلقائية.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
